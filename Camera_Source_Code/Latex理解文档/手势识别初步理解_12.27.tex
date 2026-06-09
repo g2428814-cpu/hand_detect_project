@@ -1,0 +1,277 @@
+% !TeX program = xelatex
+\documentclass[UTF8,a4paper,12pt]{ctexart}
+
+% -------------------- Packages --------------------
+\usepackage{geometry}
+\geometry{left=2.3cm,right=2.3cm,top=2.2cm,bottom=2.2cm}
+
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb}
+\usepackage{siunitx}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{subcaption}
+
+\hypersetup{
+	colorlinks=true,
+	linkcolor=blue,
+	urlcolor=blue,
+	citecolor=blue
+}
+
+% -------------------- Title Info --------------------
+\title{基于手部关键点图结构表征的阶段性工作总结}
+\author{撰写人：\texttt{}}
+\date{\today}
+
+\begin{document}
+	\maketitle
+	
+	\begin{abstract}
+		本文对当前阶段的研究与工程实现工作进行总结，围绕“手部关键点提取—图结构建模—特征构建—分类/识别模型训练—评估与可视化”这一主线，梳理背景动机、总体思路、关键方法与阶段性进展，并给出下一步改进计划与风险点。本文旨在形成可复用的技术文档与迭代路线图，为后续实验扩展与论文撰写提供统一叙述框架。
+	\end{abstract}
+	
+	\tableofcontents
+	\newpage
+	
+	% ==================================================
+	\section{研究背景与问题定义}
+	\subsection{背景与动机}
+	随着人机交互、手势识别、行为理解等应用的发展，如何从视频/图像中稳定提取手部结构信息，并将其转化为可用于识别的特征与模型输入，是一个重要问题。相较于直接在RGB图像上进行端到端学习，基于手部关键点（landmarks）的表示具有以下优势：
+	\begin{itemize}[leftmargin=1.6em]
+		\item \textbf{结构先验强}：关键点天然携带骨架拓扑关系，便于显式建模；
+		\item \textbf{计算开销较低}：关键点序列维度较低，利于轻量化部署；
+		\item \textbf{鲁棒性可控}：可通过尺度归一化、平滑滤波与几何不变量设计提高稳定性。
+	\end{itemize}
+	
+	\subsection{任务定义与目标}
+	本文聚焦如下任务（根据你的实际情况保留/删改）：
+	\begin{enumerate}[leftmargin=1.6em]
+		\item 输入：手部视频序列或单帧图像；
+		\item 中间表示：每帧21个手部关键点（2D或3D坐标）及其拓扑骨架；
+		\item 输出：手势类别/动作类别/状态判别结果；
+		\item 目标：在保证准确率的同时，提升对姿态变化、尺度变化与局部遮挡的鲁棒性，并形成可解释的几何/图结构特征。
+	\end{enumerate}
+	
+	% ==================================================
+	\section{总体思路与系统流程}
+	\subsection{总体框架}
+	当前工作采用“关键点驱动”的建模路线，系统流程可概括为：
+	\begin{center}
+		\fbox{
+			\begin{minipage}{0.92\linewidth}
+				\centering
+				数据采集/视频输入
+				$\rightarrow$ 关键点检测（每帧21点）
+				$\rightarrow$ 坐标归一化与质量控制
+				$\rightarrow$ 图结构构建（骨架边/掌心连接）
+				$\rightarrow$ 特征构建（几何特征/三角特征/时序特征）
+				$\rightarrow$ 模型训练与推理（ML/DL/图模型）
+				$\rightarrow$ 结果评估与可视化
+		\end{minipage}}
+	\end{center}
+	
+	\subsection{关键实现模块}
+	\begin{itemize}[leftmargin=1.6em]
+		\item \textbf{关键点提取模块}：从图像或视频中提取手部21个关键点坐标，并记录置信度/可见性指标（如有）。
+		\item \textbf{结构建模模块}：采用手部骨架标准连接（腕点、五指关节链路以及掌心补充边）构建拓扑。
+		\item \textbf{特征与模型模块}：设计几何/图结构特征并送入分类模型；或直接使用序列模型/图神经网络进行端到端学习。
+		\item \textbf{可视化模块}：绘制红点关键点、绿色骨架边以及辅助虚线结构，用于调试与论文插图。
+	\end{itemize}
+	
+	% ==================================================
+	\section{数据表示与预处理}
+	\subsection{关键点表示}
+	设第$t$帧手部关键点坐标为
+	\[
+	\mathbf{P}^{(t)}=\{ \mathbf{p}^{(t)}_i \}_{i=0}^{20},\quad
+	\mathbf{p}^{(t)}_i \in \mathbb{R}^2 \ \text{或}\ \mathbb{R}^3.
+	\]
+	其中$i$为关键点索引（腕点通常为0，其余按拇指到小指递增）。
+	
+	\subsection{归一化与对齐}
+	为了降低尺度、平移与相机距离变化影响，常用策略包括（按实际采用情况选择）：
+	\begin{itemize}[leftmargin=1.6em]
+		\item \textbf{平移归一化}：以腕点（0）或掌心中心为原点：$\tilde{\mathbf{p}}_i=\mathbf{p}_i-\mathbf{p}_0$；
+		\item \textbf{尺度归一化}：以掌宽/某两点距离为尺度：$\hat{\mathbf{p}}_i=\tilde{\mathbf{p}}_i / d$；
+		\item \textbf{旋转对齐}：使用腕点到中指根部方向作为主轴做旋转校正（可选）；
+		\item \textbf{时序平滑}：对关键点序列使用滑动平均或OneEuro滤波减少抖动（可选）。
+	\end{itemize}
+	
+	\subsection{异常点处理与质量控制}
+	\begin{itemize}[leftmargin=1.6em]
+		\item 关键点缺失：插值/前向填充/丢弃帧；
+		\item 明显跳变：阈值检测（速度/加速度）+ 平滑修正；
+		\item 置信度过低：降低权重或不参与特征计算。
+	\end{itemize}
+	
+	% ==================================================
+	\section{图结构建模与特征构建}
+	\subsection{骨架图建模}
+	将21个关键点视为图的节点，骨架连接视为边，得到无向图
+	\[
+	\mathcal{G}=(\mathcal{V},\mathcal{E}),\quad |\mathcal{V}|=21.
+	\]
+	其中$\mathcal{E}$可采用标准骨架边（拇指、食指、中指、无名指、小指的关节链路），并补充掌心结构边（如$5\!\!-\!\!9, 9\!\!-\!\!13, 13\!\!-\!\!17$）以增强掌心形状表达。
+	
+	\subsection{几何特征（参考）}
+	对每帧或每段序列，可构建如下特征：
+	\begin{itemize}[leftmargin=1.6em]
+		\item \textbf{关节长度/指节长度}：边$(i,j)$对应距离$d_{ij}=\|\mathbf{p}_i-\mathbf{p}_j\|$；
+		\item \textbf{关节角度}：例如三点夹角$\angle (i,j,k)$；
+		\item \textbf{指尖相对掌心的径向特征}：$\|\mathbf{p}_{tip}-\mathbf{p}_{palm}\|$；
+		\item \textbf{时序动态特征}：速度$\Delta \mathbf{p}_i^{(t)}$、加速度等；
+		\item \textbf{统计汇聚}：对时间窗内取均值/方差/最大值/频域能量等。
+	\end{itemize}
+	
+	\subsection{三角形面积/几何不变量特征（贴合图示）}
+	为了获得对局部形变更敏感、同时具备一定尺度鲁棒性的结构特征，可选取若干关键点三元组形成三角形，并计算其面积作为特征：
+	\[
+	A(i,j,k)=\frac{1}{2}\left\| (\mathbf{p}_j-\mathbf{p}_i)\times(\mathbf{p}_k-\mathbf{p}_i)\right\|.
+	\]
+	对于2D坐标，可用行列式形式计算面积的绝对值。根据你当前实现，可重点描述一组核心三角组合（示例）：
+	\begin{itemize}[leftmargin=1.6em]
+		\item 掌心-小指根-腕点：$(4,17,0)$；
+		\item 拇指-食指/中指/无名指/小指构型：$(8,4,0)$、$(12,4,0)$、$(16,4,0)$、$(20,4,0)$；
+		\item 指间跨度：$(4,12,20)$、$(8,16,0)$（按你的最终选型保留）。
+	\end{itemize}
+	最终将若干面积特征拼接为向量$\mathbf{f}^{(t)}$，或对时间窗做统计汇聚得到样本级特征$\mathbf{F}$。
+	
+	\subsection{特征向量组织与维度说明（示例写法）}
+	设选取$M$组三角形，则单帧面积特征维度为$M$；若叠加$L$条骨架边长度特征与$Q$个角度特征，则单帧特征维度为$D=M+L+Q$。对于序列输入，可采用：
+	\begin{itemize}[leftmargin=1.6em]
+		\item \textbf{序列直接输入}：$\{\mathbf{f}^{(t)}\}_{t=1}^{T}$输入RNN/LSTM/Transformer；
+		\item \textbf{统计汇聚输入}：对$t$做池化得到$\bar{\mathbf{f}}$，输入传统分类器（SVM/RF/MLP）。
+	\end{itemize}
+	
+	% ==================================================
+	\section{方法与模型}
+	\subsection{传统机器学习基线（建议至少保留一种作为对照）}
+	\begin{itemize}[leftmargin=1.6em]
+		\item \textbf{SVM}：适合中小规模特征，核函数可选RBF；
+		\item \textbf{随机森林/梯度提升树}：对非线性与特征尺度不敏感，便于解释特征重要性；
+		\item \textbf{MLP}：作为轻量神经基线。
+	\end{itemize}
+	
+	\subsection{时序模型（若任务是动态手势）}
+	\begin{itemize}[leftmargin=1.6em]
+		\item \textbf{LSTM/GRU}：输入为关键点或几何特征序列；
+		\item \textbf{Temporal Transformer}：用于更长依赖的序列建模（需要足够数据与正则）。
+	\end{itemize}
+	
+	\subsection{图模型（可选拓展方向）}
+	若希望更充分利用骨架拓扑，可考虑：
+	\begin{itemize}[leftmargin=1.6em]
+		\item \textbf{GCN/GAT}：节点特征为坐标/速度/局部几何量，边为骨架连接；
+		\item \textbf{ST-GCN}：时空图卷积，将时间与空间同时建模；
+		\item \textbf{图信号处理（GSP）视角}：将坐标或局部几何量视为图信号，设计图滤波/谱域特征（作为论文亮点可写入“后续工作”）。
+	\end{itemize}
+	
+	% ==================================================
+	\section{实验设置与评估指标}
+	\subsection{数据集与划分}
+	\begin{itemize}[leftmargin=1.6em]
+		\item 数据来源：\texttt{（填写：自采/公开视频/课堂数据等）}
+		\item 类别数量：\texttt{（填写）}；样本量：\texttt{（填写）}
+		\item 划分方式：训练/验证/测试=\texttt{（填写，如7:1:2）}，是否按被试划分（跨人泛化）等
+	\end{itemize}
+	
+	\subsection{指标}
+	\begin{itemize}[leftmargin=1.6em]
+		\item 分类准确率 Accuracy
+		\item 精确率/召回率/F1-score（尤其适用于类别不均衡）
+		\item 混淆矩阵（定位易混类别）
+		\item 推理延迟/帧率（若涉及部署）
+	\end{itemize}
+	
+	\subsection{实现环境（便于复现）}
+	\begin{itemize}[leftmargin=1.6em]
+		\item OS：Windows 11；Python：\texttt{（填写版本）}
+		\item 关键库：NumPy、OpenCV、Matplotlib、\texttt{（Mediapipe/torch/sklearn等）}
+		\item 硬件：\texttt{（CPU/GPU型号，可选）}
+	\end{itemize}
+	
+	% ==================================================
+	\section{阶段性结果与分析}
+	\subsection{可视化结果（示例）}
+	\begin{figure}[H]
+		\centering
+		\includegraphics[width=0.88\linewidth]{figs/hand_graph_example.png}
+		\caption{关键点骨架与辅助三角结构可视化示例（占位图）。}
+		\label{fig:vis}
+	\end{figure}
+	
+	\subsection{定量结果（示例表格）}
+	\begin{table}[H]
+		\centering
+		\caption{不同模型/特征组合的对比结果（示例占位）。}
+		\label{tab:results}
+		\begin{tabular}{lcccc}
+			\toprule
+			方法 & Accuracy(\%) & Precision(\%) & Recall(\%) & F1(\%)\\
+			\midrule
+			几何特征 + SVM & -- & -- & -- & -- \\
+			三角面积特征 + RF & -- & -- & -- & -- \\
+			特征序列 + LSTM & -- & -- & -- & -- \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+	
+	\subsection{分析要点（```建议：从“有效性/鲁棒性/可解释性”三条线写）}
+	\begin{itemize}[leftmargin=1.6em]
+		\item \textbf{有效性}：三角面积特征能反映手指张开/弯曲导致的形变差异，对某些类别区分度更强；
+		\item \textbf{鲁棒性}：归一化与平滑显著降低抖动造成的特征波动，提升跨帧稳定性；
+		\item \textbf{可解释性}：可通过特征重要性（RF/SHAP）分析哪组三角/哪根手指对分类贡献最大。
+	\end{itemize}
+	
+	% ==================================================
+	\section{问题与风险点}
+	\begin{itemize}[leftmargin=1.6em]
+		\item 关键点检测误差：遮挡、手部快速运动导致关键点漂移；
+		\item 跨人泛化：不同手型与动作习惯带来的分布偏移；
+		\item 类间相似：部分手势形态相近，需要引入时序信息或更强判别特征；
+		\item 数据规模不足：深度模型易过拟合，需数据增强或正则化策略。
+	\end{itemize}
+	
+	% ==================================================
+	\section{下一步工作计划}
+	建议按“短期可落地 + 中期提升 + 长期拓展”分层：
+	\subsection{短期（1--2周）}
+	\begin{itemize}[leftmargin=1.6em]
+		\item 完成数据清洗与统一划分策略（尤其跨人划分）；
+		\item 固化特征流水线：归一化、三角面积、统计汇聚、可视化出图；
+		\item 建立可靠基线：SVM/RF + 混淆矩阵 + 消融实验。
+	\end{itemize}
+	
+	\subsection{中期（1--2个月）}
+	\begin{itemize}[leftmargin=1.6em]
+		\item 引入时序模型（LSTM/Transformer）并与静态特征基线对比；
+		\item 做特征消融：去掉某些三角组合/某些手指，量化贡献；
+		\item 做鲁棒性测试：噪声扰动、缺点插值、不同拍摄距离等。
+	\end{itemize}
+	
+	\subsection{长期（论文/创新点）}
+	\begin{itemize}[leftmargin=1.6em]
+		\item 采用图模型（GCN/ST-GCN）显式利用骨架拓扑；
+		\item 从图信号处理角度构造谱域特征或可解释滤波器；
+		\item 推动部署与工程化：实时推理、UI可视化、日志与版本管理。
+	\end{itemize}
+	
+	% ==================================================
+	\section{结论}
+	本文总结了当前阶段的整体技术路线与实现进展：以手部关键点为核心表示，通过骨架图结构与几何特征（尤其三角面积特征）构建稳定输入，配合传统基线与可拓展的时序/图模型形成完整方法体系。后续将进一步通过严格的实验对比与消融验证方法有效性，并面向跨人泛化与实时部署开展针对性优化。
+	
+	% --------------------  --------------------
+	\begin{thebibliography}{99}
+		\bibitem{mediapipe}
+		Google Research. MediaPipe Hands: On-device Real-time Hand Tracking. \textit{(Project page / documentation)}.
+		
+		\bibitem{stgcn}
+		Yan, S.; Xiong, Y.; Lin, D. Spatial Temporal Graph Convolutional Networks for Skeleton-Based Action Recognition. \textit{AAAI}, 2018.
+	\end{thebibliography}
+	
+\end{document}
